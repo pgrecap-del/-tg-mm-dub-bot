@@ -1,11 +1,11 @@
-import http from 'http';
+  import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { pipeline } from 'stream/promises';
 import { Telegraf, Markup } from 'telegraf';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, createPartFromUri } from '@google/genai';
 import ffmpegPath from 'ffmpeg-static';
 import { EdgeTTS } from 'edge-tts-universal';
 
@@ -51,7 +51,6 @@ bot.action('SHOW_STATUS', (ctx) => {
   );
 });
 
-// Error တက်သွားတဲ့ Job ကို ခလုတ်နှိပ်ပြီး ပြန်လုပ်ခြင်း
 bot.action(/^RETRY_(.+)$/, async (ctx) => {
   const retryId = ctx.match[1];
   const savedJob = retryJobs.get(retryId);
@@ -71,7 +70,6 @@ bot.action(/^RETRY_(.+)$/, async (ctx) => {
   processNextJob();
 });
 
-// Direct URL သို့မဟုတ် Google Drive Link ကို Download ဆွဲခြင်း
 function resolveDownloadUrl(inputUrl) {
   const driveMatch =
     inputUrl.match(/\/d\/([a-zA-Z0-9_-]+)/) || inputUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/);
@@ -90,7 +88,6 @@ async function downloadFromUrl(url, destPath) {
   await pipeline(res.body, fs.createWriteStream(destPath));
 }
 
-// Gemini ဖြင့် ဘာသာပြန် + Subtitle + TikTok Caption & Hashtags ထုတ်ခြင်း
 async function transcribeAndTranslate(videoPath) {
   const uploaded = await ai.files.upload({
     file: videoPath,
@@ -121,9 +118,11 @@ async function transcribeAndTranslate(videoPath) {
 }
 `;
 
+  const filePart = createPartFromUri(fileInfo.uri, fileInfo.mimeType || 'video/mp4');
+
   const response = await ai.models.generateContent({
     model: 'gemini-2.5-flash',
-    contents: [fileInfo, prompt],
+    contents: [filePart, prompt],
   });
 
   await ai.files.delete({ name: uploaded.name }).catch(() => {});
@@ -180,7 +179,6 @@ async function renderFinalVideo(inputVideo, inputAudio, srtPath, outputVideo) {
   ]);
 }
 
-// Video ထဲမှ Cover ပုံ (.jpg) ထုတ်ယူခြင်း
 async function extractCoverImage(videoPath, coverPath) {
   await execFileAsync(ffmpegPath, [
     '-y',
