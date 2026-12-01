@@ -1,4 +1,5 @@
-  import http from 'http';
+  
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -121,7 +122,7 @@ async function transcribeAndTranslate(videoPath) {
   const filePart = createPartFromUri(fileInfo.uri, fileInfo.mimeType || 'video/mp4');
 
   const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.8-flash',
     contents: [filePart, prompt],
   });
 
