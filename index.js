@@ -1,4 +1,3 @@
-  
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -89,7 +88,39 @@ async function downloadFromUrl(url, destPath) {
   await pipeline(res.body, fs.createWriteStream(destPath));
 }
 
-async function transcribeAndTranslate(videoPath) {
+function isRetryableGeminiError(err) {
+  const msg = JSON.stringify(err) + (err?.message || '');
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('high demand')
+  );
+}
+
+async function generateContentWithAutoRetry(contents, maxRetries = 3) {
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-3.8-flash',
+        contents,
+      });
+    } catch (err) {
+      lastError = err;
+      if (!isRetryableGeminiError(err) || attempt === maxRetries) {
+        throw err;
+      }
+      const waitMs = (attempt + 1) * 6000;
+      console.log(`Gemini busy (503/429). Auto-retrying in ${waitMs / 1000}s... (${attempt + 1}/${maxRetries})`);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+  throw lastError;
+}
+
+async function transcribeAndTranslate(videoPath, chatId) {
   const uploaded = await ai.files.upload({
     file: videoPath,
     mimeType: 'video/mp4',
@@ -121,12 +152,19 @@ async function transcribeAndTranslate(videoPath) {
 
   const filePart = createPartFromUri(fileInfo.uri, fileInfo.mimeType || 'video/mp4');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
-    contents: [filePart, prompt],
-  });
-
-  await ai.files.delete({ name: uploaded.name }).catch(() => {});
+  let response;
+  try {
+    response = await generateContentWithAutoRetry([filePart, prompt], 3);
+  } catch (err) {
+    if (isRetryableGeminiError(err) && chatId) {
+      await bot.telegram
+        .sendMessage(chatId, '⚠️ Gemini server ခဏတာ လူများနေလို့ နောက်ကွယ်မှာ အလိုအလျောက် ထပ်စမ်းကြည့်ခဲ့ပေမဲ့ မအောင်မြင်သေးပါဘူး။')
+        .catch(() => {});
+    }
+    throw err;
+  } finally {
+    await ai.files.delete({ name: uploaded.name }).catch(() => {});
+  }
 
   const cleanJson = response.text.replace(/```json|```/g, '').trim();
   return JSON.parse(cleanJson);
@@ -226,7 +264,7 @@ async function processNextJob() {
       await downloadFromUrl(job.url, rawVideo);
     }
 
-    const translated = await transcribeAndTranslate(rawVideo);
+    const translated = await transcribeAndTranslate(rawVideo, chatId);
     await generateBurmeseVoice(translated.full_burmese_script, dubAudio);
     createSrtFile(translated.subtitles, srtFile);
     await renderFinalVideo(rawVideo, dubAudio, srtFile, outVideo);
