@@ -1,0 +1,14 @@
+{
+  "name": "tg-mm-dub-bot",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@google/genai": "^0.1.0",
+    "edge-tts-universal": "^1.0.3",
+    "ffmpeg-static": "^5.2.0",
+    "telegraf": "^4.16.3"
+  }
+}
