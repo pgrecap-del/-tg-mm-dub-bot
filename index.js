@@ -1,4 +1,8 @@
-import http from 'http';
+ 
+  
+   
+
+   import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -32,7 +36,7 @@ const WELCOME_TEXT = `👋 **မင်္ဂလာပါ! AI Myanmar Video Dubbi
 
 📌 **အသုံးပြုပုံ**
 • Video ဖိုင်ကို တိုက်ရိုက်ပို့ပါ (သို့မဟုတ် Direct MP4 Link / Google Drive Link ပို့ပါ)။
-• Telegram ထဲက ထွက်သွားလည်း Server ပေါ်မှာ နောက်ကွယ်က ဆက်လုပ်နေပြီး ပြီးတာနဲ့ ပြန်ပို့ပေးပါမယ်။
+• Telegram ထဲက ထွက်သွားလည်း Server ပေါ်မှာ နောက်ကွယ်က ဆက်လုပ်နေပြီး \`%\` အခြေအနေကိုလည်း ပြပေးပါမယ်။
 • Error တက်ရင် **🔁 ပြန်လုပ်မယ်** ခလုတ်နှိပ်ပြီး ထပ်လုပ်လို့ ရပါတယ်။`;
 
 bot.start((ctx) => {
@@ -69,6 +73,32 @@ bot.action(/^RETRY_(.+)$/, async (ctx) => {
   await ctx.reply('🔁 အရင် Video/Link ကို ပြန်လုပ်ဖို့ Queue ထဲ ထည့်ပြီးပါပြီ။ နောက်ကွယ်မှာ ဆက်လုပ်သွားပါမယ်!');
   processNextJob();
 });
+
+function buildProgressBar(percent) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const totalBlocks = 10;
+  const filled = Math.round((clamped / 100) * totalBlocks);
+  return '▓'.repeat(filled) + '░'.repeat(totalBlocks - filled);
+}
+
+async function updateProgress(chatId, statusMsgId, percent, stepText) {
+  if (!statusMsgId) return;
+  const bar = buildProgressBar(percent);
+  const text =
+    `⏳ **နောက်ကွယ် (Background) မှာ လုပ်ဆောင်နေပါပြီ**\n` +
+    `Telegram ကနေ ထွက်ထားလည်း ဆက်လုပ်သွားပါမယ်!\n\n` +
+    `📊 **ပြီးစီးမှု: ${percent}%**\n` +
+    `\`[${bar}]\`\n` +
+    `🔹 ${stepText}`;
+
+  try {
+    await bot.telegram.editMessageText(chatId, statusMsgId, undefined, text, {
+      parse_mode: 'Markdown',
+    });
+  } catch {
+    // Message text မပြောင်းလဲရင် သို့မဟုတ် edit limit ဖြစ်ရင် ကျော်သွားမယ်
+  }
+}
 
 function resolveDownloadUrl(inputUrl) {
   const driveMatch =
@@ -120,7 +150,7 @@ async function generateContentWithAutoRetry(contents, maxRetries = 3) {
   throw lastError;
 }
 
-async function transcribeAndTranslate(videoPath, chatId) {
+async function transcribeAndTranslate(videoPath, chatId, statusMsgId) {
   const uploaded = await ai.files.upload({
     file: videoPath,
     mimeType: 'video/mp4',
@@ -135,6 +165,8 @@ async function transcribeAndTranslate(videoPath, chatId) {
   if (fileInfo.state !== 'ACTIVE') {
     throw new Error(`Gemini file processing failed with state: ${fileInfo.state}`);
   }
+
+  await updateProgress(chatId, statusMsgId, 40, 'Gemini AI ဖြင့် မြန်မာဘာသာပြန် နှင့် Caption/Hashtag ထုတ်နေသည်...');
 
   const prompt = `
 ဤ video ထဲမှ တရုတ်စကားပြောများကို နားထောင်ပြီး သဘာဝကျသော မြန်မာစကားပြောပုံစံဖြင့် ဘာသာပြန်ပေးပါ။
@@ -247,11 +279,15 @@ async function processNextJob() {
   const outVideo = `/tmp/${jobId}_out.mp4`;
   const coverImage = `/tmp/${jobId}_cover.jpg`;
 
+  let statusMsgId = null;
+
   try {
-    await bot.telegram.sendMessage(
+    const sentMsg = await bot.telegram.sendMessage(
       chatId,
-      '⏳ နောက်ကွယ် (Background) မှာ စတင်လုပ်ဆောင်နေပါပြီ။ Telegram ကနေ ထွက်ထားလည်း ဆက်လုပ်သွားပါမယ်!'
+      `⏳ **နောက်ကွယ် (Background) မှာ စတင်လုပ်ဆောင်နေပါပြီ**\nTelegram ကနေ ထွက်ထားလည်း ဆက်လုပ်သွားပါမယ်!\n\n📊 **ပြီးစီးမှု: 10%**\n\`[${buildProgressBar(10)}]\`\n🔹 Video ဖိုင် Download ဆွဲနေသည်...`,
+      { parse_mode: 'Markdown' }
     );
+    statusMsgId = sentMsg.message_id;
 
     if (job.type === 'telegram_video') {
       const fileLink = await bot.telegram.getFileLink(job.fileId);
@@ -264,10 +300,17 @@ async function processNextJob() {
       await downloadFromUrl(job.url, rawVideo);
     }
 
-    const translated = await transcribeAndTranslate(rawVideo, chatId);
+    await updateProgress(chatId, statusMsgId, 30, 'Gemini AI ဆီ Video Upload တင်နေသည်...');
+    const translated = await transcribeAndTranslate(rawVideo, chatId, statusMsgId);
+
+    await updateProgress(chatId, statusMsgId, 55, 'မြန်မာအသံ (Voice) ဖန်တီးနေသည်...');
     await generateBurmeseVoice(translated.full_burmese_script, dubAudio);
     createSrtFile(translated.subtitles, srtFile);
+
+    await updateProgress(chatId, statusMsgId, 75, 'Blur + စာတန်း + အသံ Video Render လုပ်နေသည်...');
     await renderFinalVideo(rawVideo, dubAudio, srtFile, outVideo);
+
+    await updateProgress(chatId, statusMsgId, 90, 'Cover ပုံ ထုတ်ယူပြီး Telegram ထဲ ပို့နေသည်...');
     await extractCoverImage(outVideo, coverImage).catch(() => {});
 
     const tagsText = Array.isArray(translated.hashtags)
@@ -290,6 +333,8 @@ async function processNextJob() {
       { source: outVideo },
       { caption: '✅ မြန်မာစကားပြော + မြန်မာစာတန်းထိုး ပြီးပါပြီ!' }
     );
+
+    await updateProgress(chatId, statusMsgId, 100, 'အားလုံး ပြီးစီးပါပြီ!');
 
     if (retryId) {
       retryJobs.delete(retryId);
